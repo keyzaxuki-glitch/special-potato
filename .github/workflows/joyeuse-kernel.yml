@@ -1,4 +1,4 @@
-name: Joyeuse kernel / battery shim
+name: Joyeuse kernel / all C modules
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ on:
           - module-only
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: joyeuse-kernel-manual
@@ -21,24 +21,23 @@ concurrency:
 
 jobs:
   build:
-    name: Build ${{ inputs.build_mode }} for Joyeuse
+    name: Build all ${{ inputs.build_mode }} modules for Joyeuse
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       KERNEL_REPO: https://github.com/sm7125-mainline/linux.git
       KERNEL_TAG: sm7125-6.14.7
-      LOCALVERSION: ""
       EXPECTED_KERNELRELEASE: 6.14.7-sm7125
       PMAPORTS_BRANCH: v26.06
       MODULE_DIR: kernel-modules
       BUILD_MODE: ${{ inputs.build_mode }}
 
     steps:
-      - name: Checkout main repository
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: main
-          persist-credentials: false
+          persist-credentials: true
 
       - name: Install ARM64 kernel build dependencies
         shell: bash
@@ -75,14 +74,14 @@ jobs:
           grep -q '^CONFIG_MODULES=y$' kernel-out/.config
           grep -q '^CONFIG_POWER_SUPPLY=y$' kernel-out/.config
 
-      - name: Discover and integrate all C modules
+      - name: Discover and integrate every C module
         shell: bash
         run: |
           set -euo pipefail
           test -d "$MODULE_DIR"
           mkdir -p build-logs
 
-          # Find every .c recursively. Each file is built as one independent .ko.
+          # Every .c file under kernel-modules becomes one independent .ko.
           mapfile -d '' C_SOURCES < <(find "$MODULE_DIR" -type f -name '*.c' -print0 | sort -z)
           if [ "${#C_SOURCES[@]}" -eq 0 ]; then
             echo "::error::No .c files found under $MODULE_DIR"
@@ -90,37 +89,36 @@ jobs:
           fi
 
           declare -A SEEN=()
-          : > build-logs/module-names.txt
+          : > build-logs/module-map.tsv
           for source in "${C_SOURCES[@]}"; do
             filename="$(basename "$source")"
             module="${filename%.c}"
             if [[ ! "$module" =~ ^[A-Za-z0-9_]+$ ]]; then
-              echo "::error::Unsupported module filename: $source (use letters, digits, underscore)"
+              echo "::error::Invalid C module filename: $source"
               exit 1
             fi
             if [[ -n "${SEEN[$module]+x}" ]]; then
-              echo "::error::Duplicate C basename '$module' found under $MODULE_DIR"
+              echo "::error::Duplicate C basename '$module' under $MODULE_DIR"
               exit 1
             fi
             SEEN[$module]=1
 
             destination="kernel-source/drivers/power/supply/$filename"
             if [ -e "$destination" ]; then
-              echo "::error::Kernel source already contains $destination; refusing to overwrite"
+              echo "::error::Refusing to overwrite kernel source file: $destination"
               exit 1
             fi
             install -m 0644 "$source" "$destination"
-            printf '%s\n' "$module" >> build-logs/module-names.txt
-            echo "Discovered module: $source -> $module.ko"
+            printf '%s\t%s\n' "$source" "$module" >> build-logs/module-map.tsv
+            echo "Discovered: $source -> $module.ko"
           done
 
-          # Register every discovered source as an external module.
-          # Remove stale custom entries for the same object to avoid duplicate Kbuild targets.
           python3 - <<'PYMOD'
           from pathlib import Path
           import re
 
-          names = [line.strip() for line in Path("build-logs/module-names.txt").read_text().splitlines() if line.strip()]
+          names = [line.rstrip("\n").split("\t", 1)[1]
+                   for line in Path("build-logs/module-map.tsv").read_text().splitlines()]
           makefile = Path("kernel-source/drivers/power/supply/Makefile")
           text = makefile.read_text()
           for name in names:
@@ -128,14 +126,14 @@ jobs:
               text = re.sub(pattern, "", text)
           entries = "\n".join(f"obj-m += {name}.o" for name in names)
           makefile.write_text(text.rstrip() + "\n\n" + entries + "\n")
-          print(f"Registered {len(names)} C module(s) in {makefile}")
+          print(f"Registered {len(names)} module(s)")
           PYMOD
 
           : > kernel-source/.scmversion
-          echo "Discovered C modules:"
-          cat build-logs/module-names.txt
+          echo "Module source map:"
+          cat build-logs/module-map.tsv
 
-      - name: Configure and verify exact kernel release
+      - name: Configure and verify kernel release
         shell: bash
         run: |
           set -euo pipefail
@@ -147,13 +145,10 @@ jobs:
             ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)"
           echo "Expected kernel release: $EXPECTED_KERNELRELEASE"
           echo "Actual kernel release:   $release"
-          if [ "$release" != "$EXPECTED_KERNELRELEASE" ]; then
-            echo "::error::Kernel release mismatch: $release"
-            exit 1
-          fi
+          test "$release" = "$EXPECTED_KERNELRELEASE"
           echo "KREL=$release" >> "$GITHUB_ENV"
 
-      - name: Build kernel image, modules and DTBs
+      - name: Build kernel image, all modules and DTBs
         if: inputs.build_mode == 'kernel'
         shell: bash
         run: |
@@ -162,12 +157,12 @@ jobs:
             ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             -j2 Image modules dtbs 2>&1 | tee build-logs/kernel-build.log
 
-      - name: Build all discovered modules only (fast, no full kernel)
+      - name: Build all discovered modules only
         if: inputs.build_mode == 'module-only'
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t MODULE_NAMES < build-logs/module-names.txt
+          mapfile -t MODULE_NAMES < <(cut -f2 build-logs/module-map.tsv)
           test "${#MODULE_NAMES[@]}" -gt 0
           K=(make -C kernel-source O="$GITHUB_WORKSPACE/kernel-out"
              ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
@@ -177,31 +172,35 @@ jobs:
           for module in "${MODULE_NAMES[@]}"; do
             targets+=("drivers/power/supply/${module}.ko")
           done
-          # modules_prepare does not create a complete Module.symvers; unresolved
-          # symbols are reported as warnings in this module-only build mode.
-          KBUILD_MODPOST_WARN=1 "${K[@]}" -j2 "${targets[@]}" 2>&1 | tee -a build-logs/modules-build.log
+          KBUILD_MODPOST_WARN=1 "${K[@]}" -j2 "${targets[@]}" \
+            2>&1 | tee -a build-logs/modules-build.log
 
-      - name: Verify all modules and prepare artifacts
+      - name: Verify, export and stage every module
         shell: bash
         run: |
           set -euo pipefail
           test "$(cat kernel-out/include/config/kernel.release)" = "$EXPECTED_KERNELRELEASE"
-          mapfile -t MODULE_NAMES < build-logs/module-names.txt
-          test "${#MODULE_NAMES[@]}" -gt 0
           mkdir -p out/module
           : > out/module/modinfo.txt
           : > out/module/module-list.txt
+          : > out/module/source-map.txt
 
-          for module in "${MODULE_NAMES[@]}"; do
-            MODULE="kernel-out/drivers/power/supply/${module}.ko"
-            test -s "$MODULE"
-            vermagic="$(modinfo -F vermagic "$MODULE")"
-            echo "Module $module vermagic: $vermagic"
+          while IFS=$'\t' read -r source module; do
+            built="kernel-out/drivers/power/supply/${module}.ko"
+            destination="${source%.c}.ko"
+            test -s "$built"
+            vermagic="$(modinfo -F vermagic "$built")"
+            echo "$module vermagic: $vermagic"
             test "${vermagic%% *}" = "$EXPECTED_KERNELRELEASE"
-            cp "$MODULE" out/module/
-            modinfo "$MODULE" >> out/module/modinfo.txt
+
+            # Export artifact and place the .ko beside its matching .c source.
+            install -D -m 0644 "$built" "out/module/${module}.ko"
+            install -m 0644 "$built" "$destination"
+            modinfo "$built" >> out/module/modinfo.txt
             printf '%s\n' "$module.ko" >> out/module/module-list.txt
-          done
+            printf '%s -> %s\n' "$source" "$destination" >> out/module/source-map.txt
+          done < build-logs/module-map.tsv
+
           (cd out/module && sha256sum *.ko > SHA256SUMS)
 
           if [ "$BUILD_MODE" = "kernel" ]; then
@@ -226,15 +225,14 @@ jobs:
             echo "pmaports branch: $PMAPORTS_BRANCH"
             echo "pmaports commit: $(git -C pmaports rev-parse HEAD)"
             echo "Module source directory: $MODULE_DIR"
-            echo "Discovered module count: ${#MODULE_NAMES[@]}"
+            echo "Module count: $(wc -l < build-logs/module-map.tsv)"
             echo "Build date UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "CONFIG_MODVERSIONS: $(grep '^CONFIG_MODVERSIONS=' kernel-out/.config || true)"
-            echo "Modules: ${MODULE_NAMES[*]}"
+            echo "Modules: $(cut -f2 build-logs/module-map.tsv | tr '\n' ' ')"
           } > out/build-info.txt
 
           find out -maxdepth 6 -type f -printf '%p %s bytes\n' | sort
           cat out/build-info.txt
-          cat out/module/module-list.txt
+          cat out/module/source-map.txt
           cat out/module/SHA256SUMS
 
       - name: Upload build artifacts
@@ -244,6 +242,25 @@ jobs:
           path: out/**
           if-no-files-found: error
           retention-days: 30
+
+      - name: Commit all built .ko files back to repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t SOURCES < <(cut -f1 build-logs/module-map.tsv)
+          for source in "${SOURCES[@]}"; do
+            git add -f -- "${source%.c}.ko"
+          done
+
+          if git diff --cached --quiet; then
+            echo "All committed .ko files are already up to date."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Build Joyeuse kernel modules (${{ inputs.build_mode }})"
+          git push origin HEAD:main
 
       - name: Upload build logs
         if: always()
