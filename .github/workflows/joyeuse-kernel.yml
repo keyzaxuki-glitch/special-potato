@@ -231,7 +231,7 @@ jobs:
           } > build/build-info.txt
 
           find build -maxdepth 8 -type f -printf '%p %s bytes\n' | sort
-          cat out/build-info.txt
+          cat build/build-info.txt
           cat build/modules/source-map.txt
           cat build/modules/SHA256SUMS
 
