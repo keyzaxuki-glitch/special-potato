@@ -91,19 +91,22 @@
 #define WATCHDOG_TRIGGER_AFP_EN_BIT BIT(7)
 
 /*
- * SMB5 encodes ICL and FCC in 50 mA steps. Silicon supports up to ~5 A
- * ICL and ~8 A FCC (raw 0xA0). No mask: a `& 0x7F` would silently truncate
- * legitimate values above ~6.3 A into a wrong-but-plausible reading.
+ * SMB5 encodes ICL in 50 mA steps but FCC in 25 mA steps. Measured on
+ * Joyeuse (kernel 6.14.7-sm7125): raw 0x0a -> ~245 mA, raw 0x14 -> ~497 mA
+ * battery current, i.e. 25 mA/step; the former 50 mA/step for FCC made the
+ * real current half of fcc_ma. No mask: a `& 0x7F` would silently truncate
+ * legitimate values into a wrong-but-plausible reading.
  */
-#define MA_TO_RAW(ma) ((ma) / 50)
+#define MA_TO_RAW(ma)     ((ma) / 50)   /* ICL */
+#define FCC_MA_TO_RAW(ma) ((ma) / 25)   /* FCC */
 
 static int icl_ma = 1800;
 module_param(icl_ma, int, 0644);
 MODULE_PARM_DESC(icl_ma, "USB input current limit in mA (default 1800)");
 
-static int fcc_ma = 2000;
+static int fcc_ma = 1000;
 module_param(fcc_ma, int, 0644);
-MODULE_PARM_DESC(fcc_ma, "Battery fast-charge current target in mA (default 2000)");
+MODULE_PARM_DESC(fcc_ma, "Battery fast-charge current target in real mA, 25 mA/step (default 1000; applied on plug-in/zone change)");
 
 static bool enable_writes = true;
 module_param(enable_writes, bool, 0644);
@@ -117,10 +120,11 @@ MODULE_PARM_DESC(reassert_period_ms,
 	"how often to re-check + re-apply the charger config while plugged in "
 	"(0 disables). Defends against silent register reverts from APSD/AICL/TCPM events.");
 
-static int term_i_ua = 350000;
+static int term_i_ua;
 module_param(term_i_ua, int, 0644);
 MODULE_PARM_DESC(term_i_ua,
-	"honor cap>=term_capacity only if |I| <= this in uA (default 350000, 0 = off).");
+	"honor cap>=term_capacity only if |I| <= this in uA (0 = auto: 30% of "
+	"the FCC applied in the current zone, -1 = gate off).");
 
 static int term_capacity = 100;
 module_param(term_capacity, int, 0644);
@@ -375,7 +379,7 @@ static int apply_charge_config(void)
 	 */
 	if (fcc_target_ma < 0)
 		fcc_target_ma = 100;
-	fcc_raw = MA_TO_RAW(fcc_target_ma);
+	fcc_raw = FCC_MA_TO_RAW(fcc_target_ma);
 	int rc;
 
 	pr_info("pm6150_chgr: applying SMB5 init  ICL=%d mA (raw 0x%02x)  FCC=%d mA (raw 0x%02x)\n",
@@ -537,7 +541,7 @@ static int set_usbin_suspended(bool suspended)
 
 /*
  * Write FCC_CFG with a value derived from `ma`, clamped to the SMB5
- * supported range (50–3000 mA in 50 mA steps). Returns the actual
+ * supported range (100–3000 mA in 25 mA steps). Returns the actual
  * milliamps committed (post-rounding) or a negative errno.
  */
 static int set_fcc_ma(int ma)
@@ -550,10 +554,10 @@ static int set_fcc_ma(int ma)
 		clamped = 3000;
 	else
 		clamped = ma;
-	raw = MA_TO_RAW(clamped);
+	raw = FCC_MA_TO_RAW(clamped);
 	if (regmap_write(pm6150_rm, FAST_CHARGE_CURRENT_CFG_REG, raw))
 		return -EIO;
-	return raw * 50;
+	return raw * 25;
 }
 
 /*
@@ -760,6 +764,21 @@ static int read_qg_int(enum power_supply_property prop, int *out)
  */
 static bool safety_suspend_active;
 
+/* Taper threshold (uA) below which a qg 100 % may be trusted. */
+static int term_i_thresh_ua(void)
+{
+	int fcc;
+
+	if (term_i_ua > 0)
+		return term_i_ua;
+	if (term_i_ua < 0)
+		return 0;
+	fcc = zone_fcc_ma(current_zone);
+	if (fcc <= 0)
+		fcc = fcc_ma;
+	return fcc * 300;
+}
+
 static void supervise_safety(void)
 {
 	int cap, i_ua;
@@ -772,9 +791,9 @@ static void supervise_safety(void)
 		return;
 
 	/* qg reports a false 100% while a high charge current drives V up through ESR */
-	if (cap >= term_capacity && term_i_ua > 0 &&
+	if (cap >= term_capacity && term_i_thresh_ua() > 0 &&
 	    !read_qg_int(POWER_SUPPLY_PROP_CURRENT_NOW, &i_ua) &&
-	    abs(i_ua) > term_i_ua)
+	    abs(i_ua) > term_i_thresh_ua())
 		cap = term_capacity - term_hysteresis - 1;
 
 	if (safety_suspend_active) {

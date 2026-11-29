@@ -36,6 +36,9 @@
  * v0.4: tuned for an aged ATL 5020 mAh cell (~1600-1800 cycles, BMS
  * voltage window 3.40-4.45 V): aged-ESR scaling, aged FCC override,
  * lower OCV disagree gate, downward slew limiter against load sag.
+ *
+ * v0.5: STATUS Not-charging/Full flicker fix; upward percent limiter while
+ * charging (cap_up_margin_pct, full_i_ua, full_v_uv) vs. false qg 100 %.
  */
 
 #include <linux/module.h>
@@ -47,6 +50,7 @@
 #include <linux/fs.h>
 #include <linux/workqueue.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 
 #define QG_NAME        "qcom_qg"
 #define TCPM_PREFIX    "tcpm-source-psy-"
@@ -131,10 +135,10 @@ MODULE_PARM_DESC(shim_passthrough,
 	"no monotonicity clamp). STATUS synthesis is unaffected.");
 
 /* Aged-cell (1600-1800 cycle) tunables. */
-static int batt_fcc_uah = 3900000;
+static int batt_fcc_uah = 3207000;
 module_param(batt_fcc_uah, int, 0644);
 MODULE_PARM_DESC(batt_fcc_uah,
-	"Aged full-charge capacity in uAh reported as CHARGE_FULL (default 3900000 = ~78% of 5020 mAh). 0 = forward qg value.");
+	"Aged full-charge capacity in uAh reported as CHARGE_FULL (default 3207000, matches the DTB design value). 0 = forward qg value.");
 
 static int rint_scale_pct = 160;
 module_param(rint_scale_pct, int, 0644);
@@ -157,6 +161,24 @@ MODULE_PARM_DESC(cap_down_ms,
 	"Min ms between 1 pp drops of reported capacity (load-sag limiter, default 20000). 0 = off.");
 
 static ktime_t cap_down_last;
+
+static int cap_up_margin_pct = 200;
+module_param(cap_up_margin_pct, int, 0644);
+MODULE_PARM_DESC(cap_up_margin_pct,
+	"While charging above full_i_ua, percent may rise at most this %% of the coulomb rate I/FCC (default 200). 0 = off.");
+
+static int full_i_ua = 350000;
+module_param(full_i_ua, int, 0644);
+MODULE_PARM_DESC(full_i_ua,
+	"Charge current (uA) above which a qg 99-100%% is distrusted (BMS profile full current: 350000).");
+
+static int full_v_uv = 4300000;
+module_param(full_v_uv, int, 0644);
+MODULE_PARM_DESC(full_v_uv,
+	"A qg 98-100%% reading is distrusted while terminal voltage is below this (uV, default 4300000).");
+
+static ktime_t cap_up_last;
+static s64 cap_up_credit_u;	/* micro-percentage-points */
 
 static struct power_supply *shim_psy;
 static bool shim_published;
@@ -690,8 +712,11 @@ static int shim_get(struct power_supply *psy,
 			 * would falsely suggest "plugged and charging".
 			 */
 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		} else if (!plugged) {
+			/* idle draw hovers around +-THRESH: never flap to Not charging */
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
 		} else {
-			if (plugged && !read_prop(QG_NAME, POWER_SUPPLY_PROP_CAPACITY, &cap)
+			if (!read_prop(QG_NAME, POWER_SUPPLY_PROP_CAPACITY, &cap)
 			    && cap.intval >= 98)
 				val->intval = POWER_SUPPLY_STATUS_FULL;
 			else
@@ -739,7 +764,7 @@ static int shim_get(struct power_supply *psy,
 	if (prop == POWER_SUPPLY_PROP_CAPACITY) {
 		union power_supply_propval raw = {0}, cur = {0}, vol = {0}, t = {0};
 		int rc, raw_cap, corrected, i_ua, result;
-		bool plugged, status_full, passthrough;
+		bool plugged, status_full, passthrough, charging_high, fake_full;
 
 		rc = read_prop(QG_NAME, POWER_SUPPLY_PROP_CAPACITY, &raw);
 		if (rc)
@@ -755,6 +780,18 @@ static int shim_get(struct power_supply *psy,
 		raw_cap = clamp(raw.intval, 0, 100);
 		plugged = typec_port_is_sink();
 		i_ua    = cur.intval * qg_current_sign;
+		/*
+		 * qg claims 98-100% when the aged cell's terminal voltage reaches
+		 * the float voltage under ~1 A, or keeps claiming it afterwards
+		 * while the resting voltage is far below full. Don't believe it.
+		 */
+		charging_high = plugged && i_ua > full_i_ua;
+		fake_full = cap_up_margin_pct > 0 && raw_cap >= 98 &&
+			    !READ_ONCE(shim_passthrough) &&
+			    (charging_high || vol.intval < full_v_uv);
+		if (fake_full && READ_ONCE(last_reported) != INT_MIN)
+			raw_cap = min(raw_cap, READ_ONCE(last_reported) + 2);
+
 		status_full = plugged && abs(i_ua) <= CHG_THRESH_UA && raw_cap >= 98;
 		passthrough = READ_ONCE(shim_passthrough) != 0;
 
@@ -805,6 +842,37 @@ static int shim_get(struct power_supply *psy,
 				result = max(result, last_reported - 1);
 				cap_down_last = dnow;
 			}
+		}
+
+		/*
+		 * Upward limiter: while qg's full claim is distrusted, percent may
+		 * rise only as fast as the charge current physically allows.
+		 */
+		if (cap_up_margin_pct > 0 && (charging_high || fake_full) &&
+		    last_reported != INT_MIN) {
+			ktime_t unow = ktime_get_boottime();
+			s64 dt_ms = ktime_ms_delta(unow, cap_up_last);
+			s64 fcc = batt_fcc_uah > 0 ? batt_fcc_uah : 3207000;
+
+			cap_up_last = unow;
+			if (i_ua > 0 && dt_ms > 0 && dt_ms < 60000) {
+				s64 pp_u = div64_s64((s64)i_ua * dt_ms * 1000000LL,
+						     36000LL * fcc);
+
+				pp_u = pp_u * cap_up_margin_pct / 100;
+				cap_up_credit_u = min_t(s64, cap_up_credit_u + pp_u,
+							2000000LL);
+			}
+			if (result > last_reported) {
+				int step = min_t(s64, result - last_reported,
+						 cap_up_credit_u / 1000000LL);
+
+				result = last_reported + step;
+				cap_up_credit_u -= (s64)step * 1000000LL;
+			}
+		} else {
+			cap_up_last = ktime_get_boottime();
+			cap_up_credit_u = 0;
 		}
 
 		if (status_full || raw_cap >= 99)
@@ -964,5 +1032,5 @@ module_exit(shim_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("alex / joyeuse mainline");
 MODULE_DESCRIPTION("PM6150 battery STATUS shim: qcom_qg + tcpm -> battery");
-MODULE_VERSION("0.4");
+MODULE_VERSION("0.5");
 MODULE_SOFTDEP("pre: qcom_qg tcpm");
