@@ -31,6 +31,7 @@ jobs:
       PMAPORTS_BRANCH: v26.06
       MODULE_DIR: kernel-modules
       BUILD_MODE: ${{ inputs.build_mode }}
+      LOCALVERSION: ""
 
     steps:
       - name: Checkout repository
