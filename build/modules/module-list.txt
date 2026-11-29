@@ -1,2 +1,0 @@
-build/modules/joyeuse_battery_shim.ko
-build/modules/pm6150_chgr_minimal.ko
