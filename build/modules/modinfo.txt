@@ -1,0 +1,60 @@
+filename:       /home/runner/work/special-potato/special-potato/kernel-out/drivers/power/supply/joyeuse_battery_shim.ko
+softdep:        pre: qcom_qg tcpm
+version:        0.5
+description:    PM6150 battery STATUS shim: qcom_qg + tcpm -> battery
+author:         alex / joyeuse mainline
+license:        GPL v2
+srcversion:     570377047C740BAE6DEE004
+depends:        
+intree:         Y
+name:           joyeuse_battery_shim
+vermagic:       6.14.7-sm7125 SMP preempt mod_unload aarch64
+parm:           qg_current_sign:Multiplier applied to qcom_qg CURRENT_NOW to get kernel-convention sign (positive=charging). -1 for Qualcomm raw convention (default), +1 if upstream qcom_qg flips the sign itself. (int)
+parm:           ocv_correct_enabled:1: enable OCV-based capacity correction (default). 0: forward raw qg. (int)
+parm:           ocv_i_quiet_ua:OCV is only trusted when |current_now| < this (default 300000 uA). (int)
+parm:           ocv_disagree_pp:raw vs OCV-derived gap (pp) below which correction is skipped (default 5). (int)
+parm:           ocv_max_step_pp:max percentage points the corrected value can advance per query (default 3). (int)
+parm:           ocv_temp_min_dc:battery temp (deci-degC) below which correction is disabled (default 50 = 5.0 C). (int)
+parm:           ocv_temp_max_dc:battery temp (deci-degC) above which correction is disabled (default 500 = 50.0 C). (int)
+parm:           ocv_plug_holdoff_ms:window after a plug/unplug edge during which correction is suppressed (default 30000 ms). (int)
+parm:           cap_smooth_enabled:1: smooth POWER_SUPPLY_PROP_CAPACITY via EMA on the OCV-corrected value (default). 0: forward OCV-corrected value unsmoothed. (int)
+parm:           cap_smooth_tau_ms:EMA time constant in milliseconds (default 30000). Floored at 100 internally. (int)
+parm:           cap_mono_enabled:1: while charging or full, reported capacity never decreases (default). 0: no clamp. (int)
+parm:           cap_mono_release_ms:Hold the monotonicity floor this many ms after charging stops before releasing (default 10000). Rides out brief BC1.2 / PD renegotiation dips. (int)
+parm:           cap_debug:1: pr_info_ratelimited every CAPACITY read with raw/corrected/smoothed/floor/result. (int)
+parm:           shim_passthrough:1: panic switch. Forward qcom_qg CAPACITY untouched (no OCV correction, no smoothing, no monotonicity clamp). STATUS synthesis is unaffected. (int)
+parm:           batt_fcc_uah:Aged full-charge capacity in uAh reported as CHARGE_FULL (default 3207000, matches the DTB design value). 0 = forward qg value. (int)
+parm:           rint_scale_pct:Aged-ESR multiplier on the OEM new-cell R_int table, percent (default 160). (int)
+parm:           v_max_uv:VOLTAGE_MAX_DESIGN in uV (BMS profile: 4450000). 0 = forward qg value. (int)
+parm:           v_min_uv:VOLTAGE_MIN_DESIGN in uV (BMS profile: 3400000). 0 = forward qg value. (int)
+parm:           cap_down_ms:Min ms between 1 pp drops of reported capacity (load-sag limiter, default 20000). 0 = off. (int)
+parm:           cap_up_margin_pct:While charging above full_i_ua, percent may rise at most this %% of the coulomb rate I/FCC (default 200). 0 = off. (int)
+parm:           full_i_ua:Charge current (uA) above which a qg 99-100%% is distrusted (BMS profile full current: 350000). (int)
+parm:           full_v_uv:A qg 98-100%% reading is distrusted while terminal voltage is below this (uV, default 4300000). (int)
+filename:       /home/runner/work/special-potato/special-potato/kernel-out/drivers/power/supply/pm6150_chgr_minimal.ko
+softdep:        pre: qcom_qg
+version:        0.5
+description:    PM6150 SMB5 minimal charger init for Xiaomi joyeuse
+author:         alex / joyeuse mainline
+license:        GPL v2
+srcversion:     E789898F2C133B0810844ED
+depends:        
+intree:         Y
+name:           pm6150_chgr_minimal
+vermagic:       6.14.7-sm7125 SMP preempt mod_unload aarch64
+parm:           icl_ma:USB input current limit in mA (default 1800) (int)
+parm:           fcc_ma:Battery fast-charge current target in real mA, 25 mA/step (default 1000; applied on plug-in/zone change) (int)
+parm:           enable_writes:true: apply the SMB5 init sequence on plug-in; false: snapshot registers only (read-only safety mode) (bool)
+parm:           reassert_period_ms:how often to re-check + re-apply the charger config while plugged in (0 disables). Defends against silent register reverts from APSD/AICL/TCPM events. (int)
+parm:           term_i_ua:honor cap>=term_capacity only if |I| <= this in uA (0 = auto: 30% of the FCC applied in the current zone, -1 = gate off). (int)
+parm:           term_capacity:capacity (percent) at which to suspend USBIN and stop charging (101 disables). Resumes when capacity drops by term_hysteresis. (int)
+parm:           term_hysteresis:resume threshold below term_capacity, in percent (default 3 -> resume at 97 when term_capacity is 100). (int)
+parm:           temp_cold_dc:battery temp (deci-degC) at/below which to apply fcc_cold_pct (default 100 = 10.0 C). (int)
+parm:           temp_cool_dc:battery temp (deci-degC) at/below which to apply fcc_cool_pct (default 150 = 15.0 C). (int)
+parm:           temp_warm_dc:battery temp (deci-degC) at/above which to apply fcc_warm_pct (default 450 = 45.0 C). (int)
+parm:           temp_hot_dc:battery temp (deci-degC) at/above which JZ_HOT engages and charging is disabled via CHARGING_ENABLE_CMD (default 500 = 50.0 C, 999 disables). USBIN stays live so VBUS keeps powering the SoC. (int)
+parm:           fcc_hot_pct:percent of fcc_ma to use when temp >= temp_hot_dc (default 0 — charging is disabled and USBIN stays powered). (int)
+parm:           fcc_cold_pct:percent of fcc_ma to use when temp <= temp_cold_dc (default 25). (int)
+parm:           fcc_cool_pct:percent of fcc_ma to use when temp_cold_dc < temp <= temp_cool_dc (default 50). (int)
+parm:           fcc_warm_pct:percent of fcc_ma to use when temp_warm_dc <= temp < temp_hot_dc (default 50). (int)
+parm:           temp_zone_hyst_dc:hysteresis (deci-degC) applied when leaving a non-normal JEITA zone (default 20 = 2.0 C). (int)
