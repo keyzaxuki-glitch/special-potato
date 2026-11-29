@@ -1,0 +1,2 @@
+kernel-modules/joyeuse_battery_shim.c -> build/modules/joyeuse_battery_shim.ko
+kernel-modules/pm6150_chgr_minimal.c -> build/modules/pm6150_chgr_minimal.ko
