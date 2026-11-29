@@ -37,6 +37,9 @@
  * voltage window 3.40-4.45 V): aged-ESR scaling, aged FCC override,
  * lower OCV disagree gate, downward slew limiter against load sag.
  *
+ * v0.6: off-charger upward rate limit (1 pp/min) after a false qg full claim;
+ *       status is Discharging for any negative current (no flap at -50 mA).
+ *
  * v0.5: STATUS Not-charging/Full flicker fix; upward percent limiter while
  * charging (cap_up_margin_pct, full_i_ua, full_v_uv) vs. false qg 100 %.
  */
@@ -161,6 +164,7 @@ MODULE_PARM_DESC(cap_down_ms,
 	"Min ms between 1 pp drops of reported capacity (load-sag limiter, default 20000). 0 = off.");
 
 static ktime_t cap_down_last;
+static ktime_t up_dis_last;
 
 static int cap_up_margin_pct = 200;
 module_param(cap_up_margin_pct, int, 0644);
@@ -704,7 +708,7 @@ static int shim_get(struct power_supply *psy,
 
 		if (ua > CHG_THRESH_UA) {
 			val->intval = POWER_SUPPLY_STATUS_CHARGING;
-		} else if (ua < -CHG_THRESH_UA) {
+		} else if (ua < 0) {
 			/*
 			 * Current is flowing OUT of the battery. Always
 			 * Discharging — GNOME draws the lightning-bolt icon
@@ -841,6 +845,23 @@ static int shim_get(struct power_supply *psy,
 			} else {
 				result = max(result, last_reported - 1);
 				cap_down_last = dnow;
+			}
+		}
+
+		/*
+		 * v0.6: while the battery discharges (plugged or not) the reported percent may rise at most 1 pp per
+		 * minute. qg decays 100 -> 95 -> 79 over ~2 min after a false full
+		 * claim and the shim used to follow the 95 (+19 pp jump).
+		 */
+		if (i_ua < 0 && last_reported != INT_MIN &&
+		    result > last_reported) {
+			ktime_t un = ktime_get_boottime();
+
+			if (ktime_ms_delta(un, up_dis_last) >= 60000) {
+				result = last_reported + 1;
+				up_dis_last = un;
+			} else {
+				result = last_reported;
 			}
 		}
 
@@ -1032,5 +1053,5 @@ module_exit(shim_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("alex / joyeuse mainline");
 MODULE_DESCRIPTION("PM6150 battery STATUS shim: qcom_qg + tcpm -> battery");
-MODULE_VERSION("0.5");
+MODULE_VERSION("0.6");
 MODULE_SOFTDEP("pre: qcom_qg tcpm");
