@@ -68,7 +68,7 @@ jobs:
             https://gitlab.postmarketos.org/postmarketOS/pmaports.git pmaports
           CONFIG_FILE="pmaports/device/testing/linux-postmarketos-qcom-sm7125/config-postmarketos-qcom-sm7125.aarch64"
           test -s "$CONFIG_FILE"
-          mkdir -p kernel-out build-logs out
+          mkdir -p kernel-out build-logs build
           cp "$CONFIG_FILE" kernel-out/.config
           echo "pmaports commit: $(git -C pmaports rev-parse HEAD)"
           grep -q '^CONFIG_MODULES=y$' kernel-out/.config
@@ -180,37 +180,37 @@ jobs:
         run: |
           set -euo pipefail
           test "$(cat kernel-out/include/config/kernel.release)" = "$EXPECTED_KERNELRELEASE"
-          mkdir -p out/module
-          : > out/module/modinfo.txt
-          : > out/module/module-list.txt
-          : > out/module/source-map.txt
+          mkdir -p build/modules
+          : > build/modules/modinfo.txt
+          : > build/modules/module-list.txt
+          : > build/modules/source-map.txt
 
           while IFS=$'\t' read -r source module; do
             built="kernel-out/drivers/power/supply/${module}.ko"
-            destination="${source%.c}.ko"
+            relative="${source#"$MODULE_DIR"/}"
+            destination="build/modules/${relative%.c}.ko"
             test -s "$built"
             vermagic="$(modinfo -F vermagic "$built")"
             echo "$module vermagic: $vermagic"
             test "${vermagic%% *}" = "$EXPECTED_KERNELRELEASE"
 
-            # Export artifact and place the .ko beside its matching .c source.
-            install -D -m 0644 "$built" "out/module/${module}.ko"
-            install -m 0644 "$built" "$destination"
-            modinfo "$built" >> out/module/modinfo.txt
-            printf '%s\n' "$module.ko" >> out/module/module-list.txt
-            printf '%s -> %s\n' "$source" "$destination" >> out/module/source-map.txt
+            # Export .ko under build/modules, mirroring the source tree.
+            install -D -m 0644 "$built" "$destination"
+            modinfo "$built" >> build/modules/modinfo.txt
+            printf '%s\n' "$destination" >> build/modules/module-list.txt
+            printf '%s -> %s\n' "$source" "$destination" >> build/modules/source-map.txt
           done < build-logs/module-map.tsv
 
-          (cd out/module && sha256sum *.ko > SHA256SUMS)
+          find build/modules -type f -name '*.ko' -print0 | sort -z | xargs -0 sha256sum > build/modules/SHA256SUMS
 
           if [ "$BUILD_MODE" = "kernel" ]; then
             test -s kernel-out/arch/arm64/boot/Image
-            mkdir -p out/kernel
-            cp kernel-out/arch/arm64/boot/Image out/kernel/Image
+            mkdir -p build/kernel
+            cp kernel-out/arch/arm64/boot/Image build/kernel/Image
             find kernel-out/arch/arm64/boot/dts/qcom -type f \
               \( -name '*joyeuse*.dtb' -o -name '*miatoll*.dtb' \) \
-              -exec cp --parents {} out/kernel/ \;
-            test -s out/kernel/Image
+              -exec cp --parents {} build/kernel/ \;
+            test -s build/kernel/Image
           fi
 
           {
@@ -228,32 +228,29 @@ jobs:
             echo "Module count: $(wc -l < build-logs/module-map.tsv)"
             echo "Build date UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "Modules: $(cut -f2 build-logs/module-map.tsv | tr '\n' ' ')"
-          } > out/build-info.txt
+          } > build/build-info.txt
 
-          find out -maxdepth 6 -type f -printf '%p %s bytes\n' | sort
+          find build -maxdepth 8 -type f -printf '%p %s bytes\n' | sort
           cat out/build-info.txt
-          cat out/module/source-map.txt
-          cat out/module/SHA256SUMS
+          cat build/modules/source-map.txt
+          cat build/modules/SHA256SUMS
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: joyeuse-${{ inputs.build_mode }}-6.14.7-sm7125-${{ github.run_number }}
-          path: out/**
+          path: build/**
           if-no-files-found: error
           retention-days: 30
 
-      - name: Commit all built .ko files back to repository
+      - name: Commit build/ outputs back to repository
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t SOURCES < <(cut -f1 build-logs/module-map.tsv)
-          for source in "${SOURCES[@]}"; do
-            git add -f -- "${source%.c}.ko"
-          done
+          git add -f -- build/
 
           if git diff --cached --quiet; then
-            echo "All committed .ko files are already up to date."
+            echo "Build outputs are already up to date."
             exit 0
           fi
 
