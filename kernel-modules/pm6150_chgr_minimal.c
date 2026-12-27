@@ -30,6 +30,7 @@
 #include <linux/jiffies.h>
 
 #define QG_NAME           "qcom_qg"
+#define BATT_NAME         "battery"
 #define PM6150_SPMI_NAME  "0-00"
 
 #define USBIN_BASE  0x1300
@@ -764,6 +765,25 @@ static int read_qg_int(enum power_supply_property prop, int *out)
  */
 static bool safety_suspend_active;
 
+/* Percent from the shim; raw qg only while the shim is absent. */
+static int read_cap(int *out)
+{
+	union power_supply_propval v = {0};
+	struct power_supply *batt = power_supply_get_by_name(BATT_NAME);
+
+	if (batt) {
+		int rc = power_supply_get_property(batt,
+				POWER_SUPPLY_PROP_CAPACITY, &v);
+
+		power_supply_put(batt);
+		if (!rc) {
+			*out = v.intval;
+			return 0;
+		}
+	}
+	return read_qg_int(POWER_SUPPLY_PROP_CAPACITY, out);
+}
+
 /* Taper threshold (uA) below which a qg 100 % may be trusted. */
 static int term_i_thresh_ua(void)
 {
@@ -787,11 +807,12 @@ static void supervise_safety(void)
 	if (!enable_writes)
 		return;
 
-	if (read_qg_int(POWER_SUPPLY_PROP_CAPACITY, &cap))
+	if (read_cap(&cap))
 		return;
 
 	/* qg reports a false 100% while a high charge current drives V up through ESR */
-	if (cap >= term_capacity && term_i_thresh_ua() > 0 &&
+	if (!safety_suspend_active &&
+	    cap >= term_capacity && term_i_thresh_ua() > 0 &&
 	    !read_qg_int(POWER_SUPPLY_PROP_CURRENT_NOW, &i_ua) &&
 	    abs(i_ua) > term_i_thresh_ua())
 		cap = term_capacity - term_hysteresis - 1;
@@ -1011,5 +1032,5 @@ module_exit(pm6150_chgr_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("alex / joyeuse mainline");
 MODULE_DESCRIPTION("PM6150 SMB5 minimal charger init for Xiaomi joyeuse");
-MODULE_VERSION("0.5");
+MODULE_VERSION("0.6");
 MODULE_SOFTDEP("pre: qcom_qg");

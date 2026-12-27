@@ -164,7 +164,6 @@ MODULE_PARM_DESC(cap_down_ms,
 	"Min ms between 1 pp drops of reported capacity (load-sag limiter, default 20000). 0 = off.");
 
 static ktime_t cap_down_last;
-static ktime_t up_dis_last;
 
 static int cap_up_margin_pct = 200;
 module_param(cap_up_margin_pct, int, 0644);
@@ -848,22 +847,10 @@ static int shim_get(struct power_supply *psy,
 			}
 		}
 
-		/*
-		 * v0.6: while the battery discharges (plugged or not) the reported percent may rise at most 1 pp per
-		 * minute. qg decays 100 -> 95 -> 79 over ~2 min after a false full
-		 * claim and the shim used to follow the 95 (+19 pp jump).
-		 */
+		/* v0.7: no rise at all while the battery discharges */
 		if (i_ua < 0 && last_reported != INT_MIN &&
-		    result > last_reported) {
-			ktime_t un = ktime_get_boottime();
-
-			if (ktime_ms_delta(un, up_dis_last) >= 60000) {
-				result = last_reported + 1;
-				up_dis_last = un;
-			} else {
-				result = last_reported;
-			}
-		}
+		    result > last_reported)
+			result = last_reported;
 
 		/*
 		 * Upward limiter: while qg's full claim is distrusted, percent may
@@ -1053,5 +1040,5 @@ module_exit(shim_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("alex / joyeuse mainline");
 MODULE_DESCRIPTION("PM6150 battery STATUS shim: qcom_qg + tcpm -> battery");
-MODULE_VERSION("0.6");
+MODULE_VERSION("0.7");
 MODULE_SOFTDEP("pre: qcom_qg tcpm");
