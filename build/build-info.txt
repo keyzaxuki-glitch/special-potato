@@ -7,8 +7,8 @@ Kernel source: https://github.com/sm7125-mainline/linux.git
 Kernel tag: sm7125-6.14.7
 Kernel commit: ac499943aba5f6a7dd56d6a88952b939d9f13f6a
 pmaports branch: v26.06
-pmaports commit: b72b1699328f7ecb9aa171e29b755d5f02875e76
+pmaports commit: cc8ac8a7dc4fa1c06ee9bc7b35146e72d512467d
 Module source directory: kernel-modules
 Module count: 2
-Build date UTC: 2026-11-29T11:57:59Z
+Build date UTC: 2026-12-27T16:38:34Z
 Modules: joyeuse_battery_shim pm6150_chgr_minimal 

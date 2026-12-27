@@ -1,10 +1,10 @@
 filename:       /home/runner/work/special-potato/special-potato/kernel-out/drivers/power/supply/joyeuse_battery_shim.ko
 softdep:        pre: qcom_qg tcpm
-version:        0.6
+version:        0.7
 description:    PM6150 battery STATUS shim: qcom_qg + tcpm -> battery
 author:         alex / joyeuse mainline
 license:        GPL v2
-srcversion:     922D6F7EC9AD4FF629F3E1B
+srcversion:     33F956464E6D0BB1FE6EFFB
 depends:        
 intree:         Y
 name:           joyeuse_battery_shim
@@ -33,11 +33,11 @@ parm:           full_i_ua:Charge current (uA) above which a qg 99-100%% is distr
 parm:           full_v_uv:A qg 98-100%% reading is distrusted while terminal voltage is below this (uV, default 4300000). (int)
 filename:       /home/runner/work/special-potato/special-potato/kernel-out/drivers/power/supply/pm6150_chgr_minimal.ko
 softdep:        pre: qcom_qg
-version:        0.5
+version:        0.6
 description:    PM6150 SMB5 minimal charger init for Xiaomi joyeuse
 author:         alex / joyeuse mainline
 license:        GPL v2
-srcversion:     E789898F2C133B0810844ED
+srcversion:     403E0009DCF51B3173C8DA0
 depends:        
 intree:         Y
 name:           pm6150_chgr_minimal
