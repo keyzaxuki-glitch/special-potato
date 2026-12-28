@@ -176,6 +176,11 @@ MODULE_PARM_DESC(full_i_ua,
 	"Charge current (uA) above which a qg 99-100%% is distrusted (BMS profile full current: 350000).");
 
 static int full_v_uv = 4300000;
+
+/* v0.8: plugged "full" must hold this long before qg is believed */
+#define FULL_CONFIRM_MS 60000
+static ktime_t full_since;
+static bool full_timing;
 module_param(full_v_uv, int, 0644);
 MODULE_PARM_DESC(full_v_uv,
 	"A qg 98-100%% reading is distrusted while terminal voltage is below this (uV, default 4300000).");
@@ -767,7 +772,8 @@ static int shim_get(struct power_supply *psy,
 	if (prop == POWER_SUPPLY_PROP_CAPACITY) {
 		union power_supply_propval raw = {0}, cur = {0}, vol = {0}, t = {0};
 		int rc, raw_cap, corrected, i_ua, result;
-		bool plugged, status_full, passthrough, charging_high, fake_full;
+		bool plugged, status_full, passthrough, fake_full;
+		bool full_ok = false;
 
 		rc = read_prop(QG_NAME, POWER_SUPPLY_PROP_CAPACITY, &raw);
 		if (rc)
@@ -788,10 +794,24 @@ static int shim_get(struct power_supply *psy,
 		 * the float voltage under ~1 A, or keeps claiming it afterwards
 		 * while the resting voltage is far below full. Don't believe it.
 		 */
-		charging_high = plugged && i_ua > full_i_ua;
+		/* one low-current sample is not proof of full */
+		mutex_lock(&cap_lock);
+		if (plugged && i_ua >= 0 && i_ua <= full_i_ua &&
+		    vol.intval >= full_v_uv) {
+			if (!full_timing) {
+				full_timing = true;
+				full_since = ktime_get_boottime();
+			}
+			full_ok = ktime_ms_delta(ktime_get_boottime(),
+						 full_since) >= FULL_CONFIRM_MS;
+		} else {
+			full_timing = false;
+		}
+		mutex_unlock(&cap_lock);
+
 		fake_full = cap_up_margin_pct > 0 && raw_cap >= 98 &&
 			    !READ_ONCE(shim_passthrough) &&
-			    (charging_high || vol.intval < full_v_uv);
+			    (vol.intval < full_v_uv || (plugged && !full_ok));
 		if (fake_full && READ_ONCE(last_reported) != INT_MIN)
 			raw_cap = min(raw_cap, READ_ONCE(last_reported) + 2);
 
@@ -856,7 +876,7 @@ static int shim_get(struct power_supply *psy,
 		 * Upward limiter: while qg's full claim is distrusted, percent may
 		 * rise only as fast as the charge current physically allows.
 		 */
-		if (cap_up_margin_pct > 0 && (charging_high || fake_full) &&
+		if (cap_up_margin_pct > 0 && ((plugged && !full_ok) || fake_full) &&
 		    last_reported != INT_MIN) {
 			ktime_t unow = ktime_get_boottime();
 			s64 dt_ms = ktime_ms_delta(unow, cap_up_last);
@@ -883,7 +903,7 @@ static int shim_get(struct power_supply *psy,
 			cap_up_credit_u = 0;
 		}
 
-		if (status_full || raw_cap >= 99)
+		if (!fake_full && (status_full || raw_cap >= 99))
 			if (raw_cap > result)
 				result = raw_cap;
 
@@ -1040,5 +1060,5 @@ module_exit(shim_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("alex / joyeuse mainline");
 MODULE_DESCRIPTION("PM6150 battery STATUS shim: qcom_qg + tcpm -> battery");
-MODULE_VERSION("0.7");
+MODULE_VERSION("0.8");
 MODULE_SOFTDEP("pre: qcom_qg tcpm");
