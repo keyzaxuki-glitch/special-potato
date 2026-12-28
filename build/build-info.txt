@@ -10,5 +10,5 @@ pmaports branch: v26.06
 pmaports commit: cc8ac8a7dc4fa1c06ee9bc7b35146e72d512467d
 Module source directory: kernel-modules
 Module count: 2
-Build date UTC: 2026-12-27T16:38:34Z
+Build date UTC: 2026-12-28T11:12:23Z
 Modules: joyeuse_battery_shim pm6150_chgr_minimal 

@@ -1,10 +1,10 @@
 filename:       /home/runner/work/special-potato/special-potato/kernel-out/drivers/power/supply/joyeuse_battery_shim.ko
 softdep:        pre: qcom_qg tcpm
-version:        0.7
+version:        0.8
 description:    PM6150 battery STATUS shim: qcom_qg + tcpm -> battery
 author:         alex / joyeuse mainline
 license:        GPL v2
-srcversion:     33F956464E6D0BB1FE6EFFB
+srcversion:     642FCDCA6E208BD09A31919
 depends:        
 intree:         Y
 name:           joyeuse_battery_shim
